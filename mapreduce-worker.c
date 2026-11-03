@@ -39,7 +39,7 @@ typedef struct {
     off_t filesize;
 } Split;
 
-void workerInit(Worker * w);
+void workerInit(Worker * w, MapFunc * map, ReduceFunc * reduce);
 void workerFree(Worker * w);
 void Run(Worker * w);
 void runMap(Worker * w, Task * t);
@@ -75,10 +75,10 @@ int main(int argc, char * argv[])
     *(void **)(&reduce) = dlsym(pluginHandle, "reduce");
     if ((err = dlerror()) != NULL) die(err);
 
-    workerInit(&w);
+    workerInit(&w, map, reduce);
 
     char * sockname = getWorkerSockName(w.id);
-    RpcServer(&rpc, sockname, procs, nprocs);
+    RpcServer(&rpc, sockname, procs, nprocs, &w);
     free(sockname);
 
     Run(&w);
@@ -102,10 +102,10 @@ void Run(Worker * w)
     struct timespec interval = { .tv_nsec = POLL_INTERVAL * 1'000'000 /* to ms */ };
     int err;
 
-    if ((argslen = packGetTaskArg(buf, sizeof buf, &arg)) == 0)
-        die("Run() buffer too small");
-
     while (1) {
+        if ((argslen = packGetTaskArg(buf, sizeof buf, &arg)) == 0)
+            die("Run() buffer too small");
+
         if ((err = RpcCall(0, argslen, buf, sizeof buf)) != 0) {
             if (!connected) {
                 nanosleep(&interval, NULL);
@@ -204,7 +204,7 @@ static void flushPartitions(Worker * w, uint64_t mapTaskId, Results * buckets,
         uint32_t n = packResults(buf, sizeof buf, bucket);
         if (n == 0) die("flushPartitions: could not packResults");
 
-        if (fwrite(buf, n, 1, file) != n)
+        if (fwrite(buf, n, 1, file) != 1)
             die("flushPartitions: fwrite: %d", ferror(file));
 
         PartFile * pf = &w->partFiles[p];
@@ -226,13 +226,13 @@ void complete(Worker * w, Task * t)
 
     int err = RpcCall(1, argslen, buf, sizeof buf);
     if (err != 0) {
-        printf("could not report completion of task %ld: %d", t->id, err);
+        printf("could not report completion of task %ld: %d\n", t->id, err);
     }
 }
 
 void runMap(Worker * w, Task * t)
 {
-    printf("worker %ld running map task %ld (%s)", w->id, t->id, t->inputPath);
+    printf("worker %ld running map task %ld (%s)\n", w->id, t->id, t->inputPath);
 
     Results mapResult = {0};
     Split split;
@@ -246,7 +246,7 @@ void runMap(Worker * w, Task * t)
     Results buckets[nparts];
     memset(buckets, 0, sizeof(Results) * nparts);
 
-    for (uint32_t i = 0; i < nparts; i++) {
+    for (uint32_t i = 0; i < mapResult.len; i++) {
         uint32_t p = partition(mapResult.data[i].key, nparts);
         addResult(&buckets[p], mapResult.data[i]);
     }
@@ -256,11 +256,13 @@ void runMap(Worker * w, Task * t)
 
     for (uint32_t i = 0; i < nparts; i++)
         freeResults(&buckets[i]);
-    freeResults(&mapResult);
+    free(mapResult.data); // individual [Result]s already freed
 }
 
 void runReduce(Worker * w, Task * t)
 {
+    die("runReduce: not implemented");
+    // stopped at 1:34:29
 }
 
 RpcInt GetMapOutputs(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * arg)
@@ -269,7 +271,7 @@ RpcInt GetMapOutputs(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * arg)
     return argslen;
 }
 
-void workerInit(Worker * w)
+void workerInit(Worker * w, MapFunc * map, ReduceFunc * reduce)
 {
     *w = (Worker){0};
     pthread_mutex_init(&w->mutex, NULL);
@@ -277,6 +279,8 @@ void workerInit(Worker * w)
     w->id = getpid(); // TODO: leave as 0 and have server assign WorkerID when
                       // getting task
 
+    w->map = map;
+    w->reduce = reduce;
     w->nReduce = numReduceTasks();
 
     w->partFiles = calloc(w->nReduce, sizeof(PartFile));

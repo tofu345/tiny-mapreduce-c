@@ -104,7 +104,7 @@ void serveRpc(int sock, Proc * procs[], RpcInt nprocs, uint8_t * buf,
     }
 
     int r;
-    char conn_str[INET6_ADDRSTRLEN];
+    char conn_str[INET6_ADDRSTRLEN] = {};
     while (1)
     {
         struct sockaddr_storage conn_addr; // connector's address info

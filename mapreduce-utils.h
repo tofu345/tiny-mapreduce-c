@@ -12,8 +12,8 @@ typedef uint64_t WorkerId;
 #define SERVER_SOCK_NAME "/tmp/mapreduce-server"
 char * getWorkerSockName(WorkerId workerId);
 
-void RpcServer(pthread_t * thread, const char * sockname, Proc * procs[],
-               uint32_t nprocs);
+void RpcServer(pthread_t * thread, const char * sockname, 
+               Proc * procs[], uint32_t nprocs, void * arg);
 int RpcCall(RpcInt procnum, RpcInt argslen, uint8_t * buf, RpcInt buflen);
 
 typedef struct {

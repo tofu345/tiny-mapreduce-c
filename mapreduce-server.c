@@ -20,7 +20,7 @@
 #include "data_structures/set.h"
 
 #define TASK_TIMEOUT 10 // seconds
-#define CHECK_INTERVAL 1
+#define CHECK_INTERVAL 10
 
 struct Tasks {
     Task * data;
@@ -64,11 +64,15 @@ int main(int argc, char ** argv)
     if (ret != 0)
         die("pthread_create requeuer: %d", ret);
 
-    RpcServer(&rpc, SERVER_SOCK_NAME, procs, nprocs);
+    RpcServer(&rpc, SERVER_SOCK_NAME, procs, nprocs, &s);
 
     while (!done(&s)) {
         sleep(20);
     }
+
+    // ret = pthread_join(rpc, NULL);
+    // if (ret != 0)
+    //     perror("pthread_join");
 
     printf("all tasks completed, master exiting");
 
@@ -229,7 +233,7 @@ void mapWorkerLocations(Server * s, Task * task)
     uint32_t capacity = 0;
     for (uint32_t i = 0; i < s->mapTasks.len; i++) {
         Task * t = &s->mapTasks.data[i];
-        if (!SetContains(&set, t->workerId)) {
+        if (t->workerId != 0 && !SetContains(&set, t->workerId)) {
             SetInsert(&set, t->workerId);
 
             MapOutput m = { .path = getWorkerSockName(t->workerId) };
@@ -273,6 +277,7 @@ void complete(Server * s, Task * t)
     if (t->funcType == FUNC_REDUCE) {
         tasks = &s->reduceTasks;
     }
+
     if (t->id == (uint64_t)(-1) || t->id > tasks->len)
         goto exit;
 
@@ -291,14 +296,14 @@ exit:
     pthread_mutex_unlock(&s->mutex);
 }
 
-RpcInt getTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * arg)
+RpcInt getTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * serv)
 {
-    WorkerId workerId = 0;
-    unpack(buf, argslen, "q", &workerId);
-    if (workerId == 0) return 0;
+    GetTaskArg arg = {};
+    if (unpackGetTaskArg(buf, argslen, &arg) == 0 || arg.workerId == 0) 
+        return 0;
 
-    Server * s = arg;
-    Task * t = assign(s, workerId);
+    Server * s = serv;
+    Task * t = assign(s, arg.workerId);
     Task reply;
     if (t != NULL)
         reply = *t;

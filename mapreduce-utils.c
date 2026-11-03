@@ -113,7 +113,7 @@ uint32_t packTask(uint8_t * buf, uint32_t len, Task * t)
 {
     uint32_t initlen = len;
 
-    CHAIN(pack, buf, len, "qqbbqq", t->id, t->workerId, t->status,
+    CHAIN(pack, buf, len, "qqbbql", t->id, t->workerId, t->status,
           t->funcType, t->startedAt, t->numMapOutputs);
 
     for (uint64_t i = 0; i < t->numMapOutputs; i++) {
@@ -134,28 +134,34 @@ uint32_t unpackTask(uint8_t * buf, uint32_t len, Task * t)
     uint32_t initlen = len;
     *t = (Task){0};
 
-    CHAIN(unpack, buf, len, "qqbbqq", &t->id, &t->workerId, &t->status,
+    CHAIN(unpack, buf, len, "qqbbql", &t->id, &t->workerId, &t->status,
           &t->funcType, &t->startedAt, &t->numMapOutputs);
+
+    if (t->numMapOutputs > 0) {
+        t->mapOutputs = malloc(t->numMapOutputs * sizeof(MapOutput));
+        if (t->mapOutputs == NULL)
+            return 0;
+    }
 
     for (uint64_t i = 0; i < t->numMapOutputs; i++) {
         uint16_t pathlen = 0;
         unpack(buf, len, "h", &pathlen);
 
         MapOutput * m = &t->mapOutputs[i];
-        m->path = malloc(pathlen * sizeof(char));
+        m->path = malloc((pathlen + 1) * sizeof(char));
         if (m->path == NULL)
-            return -1;
+            return 0;
 
-        CHAIN(unpack, buf, len, "sq", &m->path, &m->size);
+        CHAIN(unpack, buf, len, "sq", m->path, &m->size);
     }
 
     if (t->funcType == FUNC_MAP) {
         uint16_t pathlen = 0;
         unpack(buf, len, "h", &pathlen);
 
-        t->inputPath = malloc(pathlen * sizeof(char));
+        t->inputPath = malloc((pathlen + 1) * sizeof(char));
         if (t->inputPath == NULL)
-            return -1;
+            return 0;
 
         CHAIN(unpack, buf, len, "sqq", t->inputPath, &t->inputOffset,
               &t->inputLength);
@@ -188,6 +194,7 @@ char * getWorkerSockName(uint64_t workerId) {
 }
 
 struct rpc {
+    void * arg;
     Proc ** procs;
     uint32_t nprocs;
     int socket;
@@ -198,15 +205,15 @@ static void * rpcServer(void * arg)
     struct rpc * rpc = arg;
 
     uint8_t buf[4096];
-    serveRpc(rpc->socket, rpc->procs, rpc->nprocs, buf, sizeof buf, arg);
+    serveRpc(rpc->socket, rpc->procs, rpc->nprocs, buf, sizeof buf, rpc->arg);
 
     close(rpc->socket);
     free(rpc);
     die("RpcServer: serveRpc should not return");
 }
 
-void RpcServer(pthread_t * thread, const char * sockname, Proc * procs[],
-               uint32_t nprocs)
+void RpcServer(pthread_t * thread, const char * sockname, 
+               Proc * procs[], uint32_t nprocs, void * arg)
 {
     int sock = socket(AF_UNIX, SOCK_STREAM, 0);
     if (sock == -1)
@@ -225,6 +232,7 @@ void RpcServer(pthread_t * thread, const char * sockname, Proc * procs[],
     if (rpc == NULL)
         die("malloc:");
 
+    rpc->arg = arg;
     rpc->procs = procs;
     rpc->nprocs = nprocs;
     rpc->socket = sock;
@@ -236,7 +244,7 @@ void RpcServer(pthread_t * thread, const char * sockname, Proc * procs[],
 
 int RpcCall(RpcInt procnum, RpcInt argslen, uint8_t * buf, RpcInt buflen)
 {
-    int sock = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    int sock = socket(AF_UNIX, SOCK_STREAM, 0);
     if (sock == -1)
         die("RpcCall socket:");
 
