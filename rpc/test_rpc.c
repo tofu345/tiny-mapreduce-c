@@ -32,7 +32,7 @@ void * client(void * arg)
         goto exit;
     }
 
-    int err = callRpc(sock, 0, argslen, buf, sizeof buf);
+    int err = callRpc(sock, 0, &argslen, buf, sizeof buf);
     if (err != 0) {
         fprintf(stderr, "client: callRpc error: %d (errno: %s)\n",
                 err, strerror(errno));
@@ -40,7 +40,7 @@ void * client(void * arg)
     }
 
     char result[1024];
-    unpack(buf, sizeof buf, "s", result);
+    unpack(buf, argslen, "s", result);
 
     if (strcmp(expectedResult, result) != 0) {
         fprintf(stderr, "client: invalid response, want '%s', got '%s'\n",

@@ -30,7 +30,7 @@ int main(int argc, char * argv[])
     size_t arglen = strlen(argv[3]);
     if (arglen + 2 > sizeof buf) {
         fprintf(stderr,
-                "test_client: string must be <= 1022 characters, got %ld\n",
+                "test_client: string must be <= 4094 characters, got %ld\n",
                 arglen);
         return 1;
     }
@@ -61,7 +61,7 @@ int main(int argc, char * argv[])
     }
 
     RpcInt argslen = pack(buf, sizeof buf, "s", argv[3]);
-    if ((err = callRpc(sock, procnum, argslen, buf, sizeof buf)) != 0)
+    if ((err = callRpc(sock, procnum, &argslen, buf, sizeof buf)) != 0)
     {
         fprintf(stderr, "test_client: callRpc error: %d (errno: %s)\n",
                 err, strerror(errno));
@@ -69,7 +69,7 @@ int main(int argc, char * argv[])
     }
 
     char result[1024];
-    unpack(buf, sizeof buf, "s", result);
+    unpack(buf, argslen, "s", result);
     printf("test_client: response '%s'\n", result);
 
     close(sock);

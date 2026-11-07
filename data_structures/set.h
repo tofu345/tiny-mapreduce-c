@@ -16,6 +16,8 @@ typedef struct {
 void SetInit(Set * s);
 void SetFree(Set * s);
 
+// TODO: have Set{Insert, Contains} take a hash
+
 void SetInsert(Set * s, uint64_t elem);
 bool SetContains(Set * s, uint64_t elem);
 

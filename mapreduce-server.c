@@ -16,8 +16,11 @@
 #include <unistd.h>
 
 #include "mapreduce-utils.h"
+#include "mapreduce-pack.h"
 #include "rpc/pack.h"
 #include "data_structures/set.h"
+
+// TODO? have worker get number of reduce tasks from server in getTask() for FUNC_MAP
 
 #define TASK_TIMEOUT 10 // seconds
 #define CHECK_INTERVAL 10
@@ -40,8 +43,8 @@ void * startRequeueLoop(void * arg);
 void * rpcServer(void * arg);
 void serverFree(Server * s);
 
-RpcInt getTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * arg);
-RpcInt completeTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * arg);
+RpcInt getTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * server);
+RpcInt completeTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * server);
 
 Proc * procs[] = {
     getTask,
@@ -66,15 +69,12 @@ int main(int argc, char ** argv)
 
     RpcServer(&rpc, SERVER_SOCK_NAME, procs, nprocs, &s);
 
+    // TODO: check when reduce tasks are completed?
     while (!done(&s)) {
-        sleep(20);
+        sleep(10);
     }
 
-    // ret = pthread_join(rpc, NULL);
-    // if (ret != 0)
-    //     perror("pthread_join");
-
-    printf("all tasks completed, master exiting");
+    printf("server: all tasks completed, exiting\n");
 
     pthread_cancel(rpc);
     pthread_cancel(requeuer);
@@ -89,9 +89,10 @@ static void requeueTasks(struct Tasks * tasks, time_t now)
         if (t->status == TASK_INPROGRESS) {
             int64_t time_elapsed = difftime(now, t->startedAt);
             if (time_elapsed > 0 && time_elapsed > TASK_TIMEOUT) {
-                printf("requeueing stale task %ld from worker %ld after %ld seconds\n",
+                printf("server: requeueing stale %s task %ld from worker %ld after %ld seconds\n",
+                       t->funcType == FUNC_MAP ? "map" : "reduce",
                        t->id, t->workerId, time_elapsed);
-                t->status = TASK_DONE;
+                t->status = TASK_IDLE;
                 t->workerId = 0;
             }
         }
@@ -250,7 +251,7 @@ Task * assign(Server * s, WorkerId workerId)
 
     Task * task = assignFrom(&s->mapTasks, workerId);
     if (task != NULL) {
-        printf("assigned map task %ld to worker %ld\n", task->id, workerId);
+        printf("server: assigned map task %ld to worker %ld\n", task->id, workerId);
         goto exit;
     }
 
@@ -259,7 +260,7 @@ Task * assign(Server * s, WorkerId workerId)
         if (task != NULL) {
             freeMapOutputs(task); // if any
             mapWorkerLocations(s, task);
-            printf("assigned reduce task %ld to worker %ld\n", task->id, workerId);
+            printf("server: assigned reduce task %ld to worker %ld\n", task->id, workerId);
             goto exit;
         }
     }
@@ -269,12 +270,12 @@ exit:
     return task;
 }
 
-void complete(Server * s, Task * t)
+void complete(Server * s, CompleteTaskArg * t)
 {
     pthread_mutex_lock(&s->mutex);
 
     struct Tasks * tasks = &s->mapTasks;
-    if (t->funcType == FUNC_REDUCE) {
+    if (t->type == FUNC_REDUCE) {
         tasks = &s->reduceTasks;
     }
 
@@ -284,26 +285,23 @@ void complete(Server * s, Task * t)
     Task * stored = &tasks->data[t->id];
     if (stored->status == TASK_INPROGRESS && stored->workerId == t->workerId) {
         stored->status = TASK_DONE;
-
-        freeMapOutputs(stored); // if any
-        stored->mapOutputs = t->mapOutputs;
-        stored->numMapOutputs = t->numMapOutputs;
-        t->mapOutputs = NULL;
-        t->numMapOutputs = 0;
+        printf("server: %s task %ld from worker %ld marked as completed\n",
+                t->type == FUNC_MAP ? "map" : "reduce",
+                t->id, t->workerId);
     }
 
 exit:
     pthread_mutex_unlock(&s->mutex);
 }
 
-RpcInt getTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * serv)
+RpcInt getTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * server)
 {
-    GetTaskArg arg = {};
-    if (unpackGetTaskArg(buf, argslen, &arg) == 0 || arg.workerId == 0) 
+    WorkerId id = 0;
+    if (unpackWorkerId(buf, argslen, &id) == 0 || id == 0)
         return 0;
 
-    Server * s = serv;
-    Task * t = assign(s, arg.workerId);
+    Server * s = server;
+    Task * t = assign(s, id);
     Task reply;
     if (t != NULL)
         reply = *t;
@@ -313,16 +311,16 @@ RpcInt getTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * serv)
     return packTask(buf, buflen, &reply);
 }
 
-RpcInt completeTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * arg)
+RpcInt completeTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * server)
 {
     (void)buflen;
 
-    Task t;
-    if (!unpackTask(buf, argslen, &t))
+    CompleteTaskArg arg;
+    if (!unpackCompleteTaskArg(buf, argslen, &arg))
         return 0;
 
-    Server * s = arg;
-    complete(s, &t);
+    Server * s = server;
+    complete(s, &arg);
     return 0;
 }
 
@@ -331,11 +329,11 @@ void serverFree(Server * s)
     pthread_mutex_destroy(&s->mutex);
 
     for (uint32_t i = 0; i < s->mapTasks.len; i++)
-        freeTask(&s->mapTasks.data[i]);
+        freeMapOutputs(&s->mapTasks.data[i]);
     free(s->mapTasks.data);
 
     for (uint32_t i = 0; i < s->reduceTasks.len; i++)
-        freeTask(&s->reduceTasks.data[i]);
+        freeMapOutputs(&s->reduceTasks.data[i]);
     free(s->reduceTasks.data);
 
     *s = (Server){0};

@@ -3,7 +3,8 @@ CFLAGS = -g -Wall -Wextra -pedantic-errors
 DEST = build
 OBJS = $(addprefix $(DEST)/, wordcounter.so mapreduce-simple mapreduce-server mapreduce-worker)
 
-DEPS     = $(addprefix $(DEST)/, mapreduce-utils.o data_structure_set.o)
+DEPS     = $(addprefix $(DEST)/, mapreduce-utils.o mapreduce-pack.o \
+				 data_structure_set.o data_structure_heap.o arena.o)
 RPC_DEPS = $(addprefix rpc/$(DEST)/, server.o client.o pack.o utils.o)
 
 all: rpc $(OBJS)
@@ -14,11 +15,11 @@ rpc:
 $(DEST):
 	mkdir -p $(DEST)
 
-$(DEST)/data_structure_%.o: data_structures/%.c data_structures/%.h
+$(DEST)/%.o: %.c %.h | $(DEST)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-$(DEST)/mapreduce-utils.o: mapreduce-utils.c mapreduce-utils.h | $(DEST)
-	$(CC) $(CFLAGS) -o $@ -c $<
+$(DEST)/data_structure_%.o: data_structures/%.c data_structures/%.h | $(DEST)
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 # should not link with mapreduce-utils.o, causes error:
 # warning: relocation against `stderr@@GLIBC_2.2.5' in read-only section `.text'
@@ -37,8 +38,7 @@ $(DEST)/mapreduce-worker: mapreduce-worker.c $(DEPS) $(RPC_DEPS) | $(DEST)
 
 clean:
 	rm -f $(DEPS) $(OBJS)
-	rmdir $(DEST)
-
 	$(MAKE) DEST='$(DEST)' -C rpc clean
+	rmdir $(DEST)
 
 .PHONY: clean rpc

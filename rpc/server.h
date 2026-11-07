@@ -43,6 +43,12 @@ _Noreturn void serveRpc(int sock, Proc * procs[], RpcInt nprocs, uint8_t * buf,
  */
 int recvRpc(int sock, RpcInt * procnum, RpcInt * argslen,
             RpcInt maxprocs, uint8_t * argbuf, size_t argbuflen);
+
+/*
+ * Return values:
+ *   0 : ok
+ *  -1 : error sending response
+ */
 int sendRpc(int sock, uint8_t * resp, RpcInt resplen);
 
 #endif // INCLUDE_RPC_SERVER_H

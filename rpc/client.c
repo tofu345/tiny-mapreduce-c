@@ -37,7 +37,7 @@ static int initRPC(int sock, RpcInt procnum, RpcInt argslen)
     ssize_t n;
     uint8_t buf[RPC_INIT_PACKET_LENGTH];
 
-    strcpy((char *)buf, "RPC");
+    memcpy((char *)buf, "RPC", 3);
     pack(&buf[3], RPC_INIT_PACKET_LENGTH - 3, "ll", procnum, argslen);
 
     // send initial rpc packet
@@ -48,19 +48,21 @@ static int initRPC(int sock, RpcInt procnum, RpcInt argslen)
     return 0;
 }
 
-int callRpc(int sock, RpcInt procnum, RpcInt argslen, uint8_t * buf,
+int callRpc(int sock, RpcInt procnum, RpcInt * argslen, uint8_t * buf,
             uint32_t buflen)
 {
     size_t len;
     ssize_t n;
 
+    assert(argslen != NULL && "argslen cannot be NULL");
+
     // send initial packet
-    if (initRPC(sock, procnum, argslen) == -1)
+    if (initRPC(sock, procnum, *argslen) == -1)
         return -1;
 
-    if (argslen > 0) {
+    if (*argslen > 0) {
         // send arguments
-        len = argslen;
+        len = *argslen;
         if (sendall(sock, buf, &len) == -1)
             return -1;
     }
@@ -70,13 +72,12 @@ int callRpc(int sock, RpcInt procnum, RpcInt argslen, uint8_t * buf,
             || n != sizeof(RpcInt))
         return -2;
 
-    RpcInt resplen = 0;
-    unpack(buf, buflen, "l", &resplen);
-    if (resplen > buflen) return -3;
+    unpack(buf, buflen, "l", argslen);
+    if (*argslen > buflen) return -3;
 
     // recieve response
-    if (resplen > 0) {
-        len = resplen;
+    if (*argslen > 0) {
+        len = *argslen;
         if (recvall(sock, buf, &len) == -1)
             return -2;
     }

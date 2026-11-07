@@ -12,9 +12,8 @@ int connectTo(struct addrinfo * ai);
 
 /*
  * Call Remote procedure on [sock] with [procnum] and pack()ed arguments in
- * [buf] of [argslen], the response is stored in [buf].
- *
- * TODO: return a length of returned data
+ * [buf] of [*argslen], the response is stored in [buf], with the length of the
+ * response in [*argslen].
  *
  * Return values:
  *   0 ok
@@ -22,7 +21,7 @@ int connectTo(struct addrinfo * ai);
  *  -2 failed to recieve response
  *  -3 response length greater than [buflen]
  */
-int callRpc(int sock, RpcInt procnum, RpcInt argslen, uint8_t * buf,
+int callRpc(int sock, RpcInt procnum, RpcInt * argslen, uint8_t * buf,
             RpcInt buflen);
 
 #endif // INCLUDE_RPC_CLIENT_H

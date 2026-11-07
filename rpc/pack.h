@@ -7,8 +7,6 @@
 // https://stackoverflow.com/a/8981006
 #define IS_LITTLE_ENDIAN (*(char *)(int[]){ 1 })
 
-// TODO: return 0 instead of [buflen] + 1
-
 /*
 ** from https://beej.us/guide/bgnet/html/split/slightly-advanced-techniques.html#serialization
 **
@@ -50,9 +48,9 @@ uint32_t pack(uint8_t * buf, uint32_t buflen, char * fmt, ...);
 uint32_t unpack(uint8_t * buf, uint32_t buflen, char * fmt, ...);
 
 // helper macro for chaining multiple pack()s or unpack()s
-#define CHAIN(p, buf, buflen, ...)                                            \
+#define CHAIN(fn, buf, buflen, ...)                                           \
     {                                                                         \
-        uint32_t n = p(buf, buflen, __VA_ARGS__);                             \
+        uint32_t n = fn(buf, buflen, __VA_ARGS__);                            \
         if (n == 0) return 0;                                                 \
         buf += n; buflen -= n;                                                \
     }

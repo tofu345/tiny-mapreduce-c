@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+// TODO: keep quotes and other special characters
+
 int map(char * data, uint64_t len, Results * results)
 {
     for (uint64_t i = 0; i < len; i++)
@@ -27,5 +29,6 @@ int map(char * data, uint64_t len, Results * results)
 int reduce(const char * key, Result * values, uint32_t valuesLen,
            char * outBuf, int outBufLen)
 {
+    (void)key; (void)values;
     return snprintf(outBuf, outBufLen, "%d", valuesLen);
 }

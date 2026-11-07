@@ -37,7 +37,7 @@ int bindTo(struct addrinfo * ai, int reuseaddr)
 }
 
 // get sockaddr, IPv4 or IPv6:
-static void * getInAddr(struct sockaddr * sa)
+[[maybe_unused]] static void * getInAddr(struct sockaddr * sa)
 {
     if (sa->sa_family == AF_INET) {
         return &(((struct sockaddr_in *)sa)->sin_addr);
@@ -104,7 +104,7 @@ void serveRpc(int sock, Proc * procs[], RpcInt nprocs, uint8_t * buf,
     }
 
     int r;
-    char conn_str[INET6_ADDRSTRLEN] = {};
+    // char conn_str[INET6_ADDRSTRLEN] = {};
     while (1)
     {
         struct sockaddr_storage conn_addr; // connector's address info
@@ -116,10 +116,10 @@ void serveRpc(int sock, Proc * procs[], RpcInt nprocs, uint8_t * buf,
             continue;
         }
 
-        inet_ntop(conn_addr.ss_family,
-                  getInAddr((struct sockaddr *)&conn_addr),
-                  conn_str, sizeof conn_str);
-        printf("serveRpc: (fd %d) got connection from %s\n", conn, conn_str);
+        // inet_ntop(conn_addr.ss_family,
+        //           getInAddr((struct sockaddr *)&conn_addr),
+        //           conn_str, sizeof conn_str);
+        // printf("serveRpc: (fd %d) got connection from %s\n", conn, conn_str);
 
         errno = 0;
         RpcInt procnum, argslen;
@@ -129,7 +129,7 @@ void serveRpc(int sock, Proc * procs[], RpcInt nprocs, uint8_t * buf,
             goto close;
         }
 
-        printf("serveRpc: (fd %d) calling procedure %d\n", conn, procnum);
+        // printf("serveRpc: (fd %d) calling procedure %d\n", conn, procnum);
 
         RpcInt resplen = procs[procnum](buf, buflen, argslen, arg);
         if (sendRpc(conn, buf, resplen) == -1) {
@@ -139,7 +139,7 @@ void serveRpc(int sock, Proc * procs[], RpcInt nprocs, uint8_t * buf,
         }
 
 close:
-        printf("serveRpc: (fd %d) closed\n", conn);
+        // printf("serveRpc: (fd %d) closed\n", conn);
         close(conn);
     }
 
