@@ -63,7 +63,7 @@ uint32_t packTask(uint8_t * buf, uint32_t len, Task * t)
     uint32_t initlen = len;
 
     CHAIN(pack, buf, len, "q", t->id);
-    if (t->id == (uint64_t)-1)
+    if (t->id == INVALID_TASK_ID)
         goto exit; // an invalid task
 
     CHAIN(pack, buf, len, "qbbql", t->workerId, t->status, t->funcType,
@@ -89,7 +89,7 @@ uint32_t unpackTask(uint8_t * buf, uint32_t len, Task * t, Arena * arena)
     *t = (Task){0};
 
     CHAIN(unpack, buf, len, "q", &t->id);
-    if (t->id == (uint64_t)-1)
+    if (t->id == INVALID_TASK_ID)
         goto exit; // an invalid task
 
     CHAIN(unpack, buf, len, "qbbql", &t->workerId, &t->status,
@@ -141,16 +141,15 @@ uint32_t packCompleteTaskArg(uint8_t * buf, uint32_t len, Task * t)
 uint32_t unpackCompleteTaskArg(uint8_t * buf, uint32_t len,
                                CompleteTaskArg * arg)
 {
-    return unpack(buf, len, "qqb", &arg->id, &arg->workerId, &arg->type);
+    return unpack(buf, len, "qqb", &arg->taskId, &arg->workerId, &arg->type);
 }
 
-uint32_t packGetMapOutputArg(uint8_t * buf, uint32_t len, uint64_t partition)
+uint32_t packGetMapOutputArg(uint8_t * buf, uint32_t len, uint64_t part)
 {
-    return pack(buf, len, "q", partition);
+    return pack(buf, len, "q", part);
 }
 
-uint32_t unpackGetMapOutputArg(uint8_t * buf, uint32_t len,
-                               uint64_t * partition)
+uint32_t unpackGetMapOutputArg(uint8_t * buf, uint32_t len, uint64_t * part)
 {
-    return unpack(buf, len, "q", partition);
+    return unpack(buf, len, "q", part);
 }

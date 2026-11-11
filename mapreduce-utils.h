@@ -53,6 +53,8 @@ typedef struct {
     uint64_t size;
 } MapOutput;
 
+#define INVALID_TASK_ID ((uint64_t)-1)
+
 typedef struct {
     uint64_t id;
     WorkerId workerId;
@@ -67,7 +69,7 @@ typedef struct {
     MapOutput * mapOutputs;
     uint32_t numMapOutputs;
 
-    const char * inputPath;
+    const char * inputPath; // points to [argv] or arena allocated
     uint64_t inputOffset;
     uint64_t inputLength;
 } Task;

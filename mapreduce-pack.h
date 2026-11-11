@@ -31,7 +31,7 @@ uint32_t packWorkerId(uint8_t * buf, uint32_t len, WorkerId id);
 uint32_t unpackWorkerId(uint8_t * buf, uint32_t len, WorkerId * id);
 
 typedef struct {
-    uint64_t id;
+    uint64_t taskId;
     WorkerId workerId;
     FuncType type;
 } CompleteTaskArg;

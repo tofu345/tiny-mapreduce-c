@@ -1,6 +1,7 @@
 *.o
 *.so
-mapreduce-simple
 mapreduce-simple-out
+mapreduce-part-*
+mapreduce-out-*
 build
 tags

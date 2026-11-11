@@ -17,9 +17,10 @@
 #define POLL_INTERVAL 100 // milliseconds
 #define MAX_DAIL_MISSES 100
 
-// lists of files with map output partitions
+// lists of files with mapOutputs
+// NOTE: mapOutputs are split into MAPREDUCE_R partitions
 typedef struct {
-    char ** data;
+    char ** files;
     uint32_t len, cap;
 } PartFile;
 
@@ -57,7 +58,7 @@ typedef struct {
     void * data;
 } ResultSource;
 
-void workerInit(Worker * w, MapFunc * map, ReduceFunc * reduce);
+void workerInit(Worker * w);
 void workerFree(Worker * w);
 void Run(Worker * w);
 void runMap(Worker * w, Task * t);
@@ -65,7 +66,8 @@ void runReduce(Worker * w, Task * t, Arena * arena);
 void complete(Worker * w, Task * t);
 Split newSplit(const char * path, uint64_t offset, uint64_t length);
 void freeSplit(Split * s);
-// for a good explanation: https://www.youtube.com/watch?v=Xo54nlPHSpg
+// combine multiple already sorted [ResultSource]s into a final sorted array.
+// good visualization: https://www.youtube.com/watch?v=Xo54nlPHSpg
 // although a heap is used here instead of a tournament tree.
 void kwayMerge(ResultSource * sources, uint32_t len, void * sourceArg,
                priorityFn * fn, void (*emit)(Result *, void *),
@@ -98,7 +100,9 @@ int main(int argc, char * argv[])
     *(void **)(&reduce) = dlsym(pluginHandle, "reduce");
     if ((err = dlerror()) != NULL) die(err);
 
-    workerInit(&w, map, reduce);
+    workerInit(&w);
+    w.map = map;
+    w.reduce = reduce;
 
     char * sockname = getWorkerSockName(w.id);
     RpcServer(&rpc, sockname, procs, nprocs, &w);
@@ -116,7 +120,7 @@ void Run(Worker * w)
 {
     Arena arena = arena_new();
     uint8_t buf[1024];
-    RpcInt argslen;
+    RpcInt len;
 
     Task reply;
 
@@ -126,11 +130,11 @@ void Run(Worker * w)
     int err;
 
     while (1) {
-        if ((argslen = packWorkerId(buf, sizeof buf, w->id)) == 0)
-            die("Run() buffer too small");
+        if ((len = packWorkerId(buf, sizeof buf, w->id)) == 0)
+            die("Run: could not packWorkerId");
 
-        if ((err = RpcCall(SERVER_SOCK_NAME, 0, &argslen, buf, sizeof buf)) != 0
-                || argslen == 0)
+        if ((err = RpcCall(SERVER_SOCK_NAME, 0, &len, buf, sizeof buf)) != 0
+                || len == 0)
         {
             if (!connected) {
                 nanosleep(&interval, NULL);
@@ -148,10 +152,10 @@ void Run(Worker * w)
         connected = true;
         misses = 0;
 
-        if (!unpackTask(buf, argslen, &reply, &arena))
-            die("could not unpackTask");
+        if (!unpackTask(buf, len, &reply, &arena))
+            die("Run: could not unpackTask");
 
-        if (reply.id == (uint64_t)-1)
+        if (reply.id == INVALID_TASK_ID)
         {
             sleep(1);
         }
@@ -214,35 +218,35 @@ static uint32_t partition(const char * key, uint32_t n) {
     return hash % n;
 }
 
-static void flushPartitions(Worker * w, uint64_t mapTaskId, Results * buckets)
+static void writePartitions(Worker * w, uint64_t mapTaskId, Results * partitions)
 {
     for (uint32_t p = 0; p < w->nReduce; p++)
     {
-        Results * bucket = &buckets[p];
-        if (bucket->len == 0) continue;
+        Results * part = &partitions[p];
+        if (part->len == 0) continue;
 
-        qsort(bucket->data, bucket->len, sizeof(Result), resultLessThan);
+        qsort(part->data, part->len, sizeof(Result), resultLessThan);
 
         char * name;
         if (asprintf(&name, "mapreduce-part-%ld-%ld-%d", w->id, mapTaskId, p) == -1)
-            die("flushPartitions asprintf:");
+            die("writePartitions asprintf:");
 
         FILE * file = fopen(name, "a");
-        if (file == NULL) die("could not open file:");
+        if (file == NULL) die("writePartitions: could not open file:");
 
         uint8_t buf[2048];
-        uint32_t n = packResults(buf, sizeof buf, bucket);
-        if (n == 0) die("flushPartitions: could not packResults");
+        uint32_t n = packResults(buf, sizeof buf, part);
+        if (n == 0) die("writePartitions: could not packResults");
 
         if (fwrite(buf, n, 1, file) != 1)
-            die("flushPartitions: fwrite: %d", ferror(file));
+            die("writePartitions: fwrite: %d", ferror(file));
 
         pthread_mutex_lock(&w->mutex);
         PartFile * pf = &w->partFiles[p];
-        ARRAY_APPEND(pf->data, pf->len, pf->cap, name, sizeof(char *));
+        ARRAY_APPEND(pf->files, pf->len, pf->cap, name, sizeof(char *));
         pthread_mutex_unlock(&w->mutex);
 
-        if (fclose(file) != 0) die("could not close file:");
+        if (fclose(file) != 0) die("writePartitions: could not close file:");
     }
 }
 
@@ -252,11 +256,11 @@ void complete(Worker * w, Task * t)
 
     uint8_t buf[1024];
     RpcInt argslen = packCompleteTaskArg(buf, sizeof buf, t);
-    if (argslen == 0) die("complete() buf too small");
+    if (argslen == 0) die("complete: could not packCompleteTaskArg");
 
     int err = RpcCall(SERVER_SOCK_NAME, 1, &argslen, buf, sizeof buf);
     if (err != 0) {
-        printf("could not report completion of task %ld: %d\n", t->id, err);
+        printf("worker(%ld): could not report completion of task %ld: %d\n", w->id, t->id, err);
     }
 }
 
@@ -273,19 +277,19 @@ void runMap(Worker * w, Task * t)
 
     freeSplit(&split);
 
-    Results buckets[w->nReduce];
-    memset(buckets, 0, sizeof(Results) * w->nReduce);
+    Results partitions[w->nReduce];
+    memset(partitions, 0, sizeof(Results) * w->nReduce);
 
     for (uint32_t i = 0; i < mapResult.len; i++) {
         uint32_t p = partition(mapResult.data[i].key, w->nReduce);
-        addResult(&buckets[p], mapResult.data[i]);
+        addResult(&partitions[p], mapResult.data[i]);
     }
 
-    flushPartitions(w, t->id, buckets);
+    writePartitions(w, t->id, partitions);
     complete(w, t);
 
     for (uint32_t i = 0; i < w->nReduce; i++)
-        freeResults(&buckets[i]);
+        freeResults(&partitions[i]);
     free(mapResult.data); // individual [Result]s already freed
 }
 
@@ -349,7 +353,7 @@ void runReduce(Worker * w, Task * t, Arena * arena)
 {
     printf("worker(%ld): running reduce task %ld\n", w->id, t->id);
 
-    uint8_t buf[1024];
+    uint8_t buf[2048];
     RpcInt argslen;
     int err;
 
@@ -361,22 +365,24 @@ void runReduce(Worker * w, Task * t, Arena * arena)
         MapOutput * m = &t->mapOutputs[i];
 
         if ((argslen = packGetMapOutputArg(buf, sizeof buf, t->id)) == 0)
-            die("runReduce() buffer too small");
+            die("runReduce: could not packGetMapOutputArg");
 
         if ((err = RpcCall(m->path, 0, &argslen, buf, sizeof buf)) != 0) {
-            printf("worker(%ld): cannot fetch partition %d from %s (RpcCall error %d)\n",
-                   w->id, i, m->path, err);
+            fprintf(stderr,
+                    "worker(%ld): cannot fetch partition %d from %s (RpcCall error %d)\n",
+                    w->id, i, m->path, err);
             continue;
         }
 
         if (argslen == 0) {
-            fprintf(stderr, "worker(%ld): cannot fetch partition %d from %s: partition did not contain any data\n",
+            fprintf(stderr,
+                    "worker(%ld): cannot fetch partition %d from %s: partition did not contain any data\n",
                     w->id, i, m->path);
             continue;
         }
 
         if (!unpackResults(buf, argslen, &results[i], arena))
-            die("worker(%ld): could not unpackResults", w->id);
+            die("runReduce: could not unpackResults");
     }
 
     bool valid = false;
@@ -391,10 +397,10 @@ void runReduce(Worker * w, Task * t, Arena * arena)
     char tmpname[30];
     size_t n = snprintf(tmpname, sizeof tmpname, "mapreduce-out-%ld.tmp",
                         t->id);
-    if (n >= sizeof tmpname) die("runReduce tmpname buffer too small");
+    if (n >= sizeof tmpname) die("runReduce: tmpname buffer insufficient");
 
     FILE * file = fopen(tmpname, "w");
-    if (file == NULL) die("could not open file:");
+    if (file == NULL) die("runReduce: could not open file:");
 
     struct data data = {
         .w = w,
@@ -416,16 +422,17 @@ void runReduce(Worker * w, Task * t, Arena * arena)
     kwayMerge(sources, t->numMapOutputs, NULL, resultLessThan, groupResult, &data);
     emitGroup(&data);
 
-    if (fclose(file) != 0) die("could not close file:");
+    if (fclose(file) != 0) die("runReduce: could not close file:");
 
     char name[30];
     n = snprintf(name, sizeof name, "mapreduce-out-%ld", t->id);
-    if (n >= sizeof name) die("runReduce name buffer too small");
+    if (n >= sizeof name) die("runReduce: name buffer insufficient");
 
-    if (rename(tmpname, name) == -1) die("cannot publish output file:");
+    if (rename(tmpname, name) == -1) die("runReduce: cannot publish output file:");
     complete(w, t);
 
-    free(data.vals.data); // individual results are arena allocated
+    // [Results] are arena allocated
+    free(data.vals.data);
 }
 
 static void emitResult(Result * res, void * results)
@@ -456,8 +463,7 @@ RpcInt GetMapOutputs(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * worker
     char ** files = NULL;
     uint32_t len = 0;
 
-    // take a snapshot of the current partition files, since it may be
-    // realloc()ated
+    // take a snapshot of the current partfiles, since it may be realloc()ated
     pthread_mutex_lock(&w->mutex);
     if (p < w->nReduce)
     {
@@ -465,7 +471,7 @@ RpcInt GetMapOutputs(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * worker
         if (pf->len > 0)
         {
             files = malloc(pf->len * sizeof(char *));
-            memcpy(files, pf->data, pf->len * sizeof(char *));
+            memcpy(files, pf->files, pf->len * sizeof(char *));
             len = pf->len;
         }
     }
@@ -492,13 +498,13 @@ RpcInt GetMapOutputs(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * worker
             freeSplit(&splits[i]);
         free(results.data);
         arena_free(&arena);
+        free(files);
     }
     else
     {
         argslen = 0;
     }
 
-    free(files);
     return argslen;
 }
 
@@ -528,7 +534,7 @@ void kwayMerge(ResultSource * sources, uint32_t len, void * sourceArg,
     freeHeap(&h);
 }
 
-void workerInit(Worker * w, MapFunc * map, ReduceFunc * reduce)
+void workerInit(Worker * w)
 {
     *w = (Worker){0};
     pthread_mutex_init(&w->mutex, NULL);
@@ -536,8 +542,6 @@ void workerInit(Worker * w, MapFunc * map, ReduceFunc * reduce)
     w->id = getpid(); // TODO: leave as 0 and have server assign WorkerID when
                       // getting task
 
-    w->map = map;
-    w->reduce = reduce;
     w->nReduce = numReduceTasks();
 
     w->partFiles = calloc(w->nReduce, sizeof(PartFile));
@@ -550,10 +554,9 @@ void workerFree(Worker * w)
 
     for (uint32_t i = 0; i < w->nReduce; i++) {
         PartFile * pf = &w->partFiles[i];
-        for (uint32_t j = 0; j < pf->len; j++) {
-            free(pf->data[j]);
-        }
-        free(pf->data);
+        for (uint32_t j = 0; j < pf->len; j++)
+            free(pf->files[j]);
+        free(pf->files);
     }
     free(w->partFiles);
 

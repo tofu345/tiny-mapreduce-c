@@ -32,7 +32,7 @@ int connectTo(struct addrinfo * ai)
     return sock;
 }
 
-static int initRPC(int sock, RpcInt procnum, RpcInt argslen)
+static inline int initRPC(int sock, RpcInt procnum, RpcInt argslen)
 {
     ssize_t n;
     uint8_t buf[RPC_INIT_PACKET_LENGTH];

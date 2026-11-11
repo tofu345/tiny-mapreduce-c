@@ -87,7 +87,7 @@ void freeMapOutputs(Task * t)
     t->numMapOutputs = 0;
 }
 
-char * getWorkerSockName(uint64_t workerId) {
+char * getWorkerSockName(WorkerId workerId) {
     char * buf;
     if (asprintf(&buf, "/tmp/mapreduce-worker-%ld", workerId) == -1)
         return NULL;
@@ -99,7 +99,7 @@ struct rpc {
     Proc ** procs;
     uint32_t nprocs;
     int socket;
-} rpc;
+};
 
 static void * rpcServer(void * arg)
 {

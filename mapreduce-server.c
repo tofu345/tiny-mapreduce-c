@@ -21,6 +21,7 @@
 #include "data_structures/set.h"
 
 // TODO? have worker get number of reduce tasks from server in getTask() for FUNC_MAP
+// to avoid inconsistencies between server and workers
 
 #define TASK_TIMEOUT 10 // seconds
 #define CHECK_INTERVAL 10
@@ -71,7 +72,7 @@ int main(int argc, char ** argv)
 
     // TODO: check when reduce tasks are completed?
     while (!done(&s)) {
-        sleep(10);
+        sleep(CHECK_INTERVAL);
     }
 
     printf("server: all tasks completed, exiting\n");
@@ -89,7 +90,7 @@ static void requeueTasks(struct Tasks * tasks, time_t now)
         if (t->status == TASK_INPROGRESS) {
             int64_t time_elapsed = difftime(now, t->startedAt);
             if (time_elapsed > 0 && time_elapsed > TASK_TIMEOUT) {
-                printf("server: requeueing stale %s task %ld from worker %ld after %ld seconds\n",
+                printf("server: requeueing stale %s task %ld from worker(%ld) after %ld seconds\n",
                        t->funcType == FUNC_MAP ? "map" : "reduce",
                        t->id, t->workerId, time_elapsed);
                 t->status = TASK_IDLE;
@@ -122,6 +123,7 @@ void * startRequeueLoop(void * arg)
     return NULL;
 }
 
+// split [inputs] into MIN(numMapTasks, combined line numbers) Tasks
 static void buildMapTasks(struct Tasks * mapTasks, const char ** inputs,
                           int numInputs, int numMapTasks)
 {
@@ -212,7 +214,7 @@ bool done(Server * s)
     return res;
 }
 
-static Task * assignFrom(struct Tasks * tasks, uint64_t workerId)
+static Task * assignFrom(struct Tasks * tasks, WorkerId workerId)
 {
     for (uint32_t i = 0; i < tasks->len; i++) {
         Task * t = &tasks->data[i];
@@ -226,8 +228,9 @@ static Task * assignFrom(struct Tasks * tasks, uint64_t workerId)
     return NULL;
 }
 
-void mapWorkerLocations(Server * s, Task * task)
+void makeMapOutputs(Server * s, Task * task)
 {
+    // set of worker id's, since each worker will return all mapOutputs at once
     Set set;
     SetInit(&set);
 
@@ -251,7 +254,7 @@ Task * assign(Server * s, WorkerId workerId)
 
     Task * task = assignFrom(&s->mapTasks, workerId);
     if (task != NULL) {
-        printf("server: assigned map task %ld to worker %ld\n", task->id, workerId);
+        printf("server: assigned map task %ld to worker(%ld)\n", task->id, workerId);
         goto exit;
     }
 
@@ -259,8 +262,8 @@ Task * assign(Server * s, WorkerId workerId)
         task = assignFrom(&s->reduceTasks, workerId);
         if (task != NULL) {
             freeMapOutputs(task); // if any
-            mapWorkerLocations(s, task);
-            printf("server: assigned reduce task %ld to worker %ld\n", task->id, workerId);
+            makeMapOutputs(s, task);
+            printf("server: assigned reduce task %ld to worker(%ld)\n", task->id, workerId);
             goto exit;
         }
     }
@@ -279,15 +282,14 @@ void complete(Server * s, CompleteTaskArg * t)
         tasks = &s->reduceTasks;
     }
 
-    if (t->id == (uint64_t)(-1) || t->id > tasks->len)
+    if (t->taskId == INVALID_TASK_ID || t->taskId > tasks->len)
         goto exit;
 
-    Task * stored = &tasks->data[t->id];
+    Task * stored = &tasks->data[t->taskId];
     if (stored->status == TASK_INPROGRESS && stored->workerId == t->workerId) {
         stored->status = TASK_DONE;
-        printf("server: %s task %ld from worker %ld marked as completed\n",
-                t->type == FUNC_MAP ? "map" : "reduce",
-                t->id, t->workerId);
+        printf("server: worker(%ld) completed %s task %ld\n",
+                t->workerId, t->type == FUNC_MAP ? "map" : "reduce", t->taskId);
     }
 
 exit:
@@ -306,7 +308,7 @@ RpcInt getTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * server)
     if (t != NULL)
         reply = *t;
     else
-        reply = (Task){ .id = (uint64_t)-1 };
+        reply = (Task){ .id = INVALID_TASK_ID };
 
     return packTask(buf, buflen, &reply);
 }
