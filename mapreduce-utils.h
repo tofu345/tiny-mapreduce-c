@@ -9,13 +9,11 @@
 
 typedef uint64_t WorkerId;
 
-#define SERVER_SOCK_NAME "/tmp/mapreduce-server"
-char * getWorkerSockName(WorkerId workerId);
+void RpcServer(pthread_t * thread, const char * port, Proc * procs[],
+               uint32_t nprocs, void * arg);
 
-void RpcServer(pthread_t * thread, const char * sockname,
-               Proc * procs[], uint32_t nprocs, void * arg);
-int RpcCall(const char * sockname, RpcInt procnum, RpcInt * argslen,
-            uint8_t * buf, RpcInt buflen);
+int RpcCall(const char * serverAddr, const char * serverPort, RpcInt procnum,
+            RpcInt * argslen, uint8_t * buf, RpcInt buflen);
 
 typedef struct {
     const char * key;
@@ -48,16 +46,20 @@ typedef enum : uint8_t {
     FUNC_REDUCE,
 } FuncType;
 
+#define WORKER_ADDR_PORT_LEN 6 // maximum of 65,535
+
 typedef struct {
-    const char * path;
-    uint64_t size;
-} MapOutput;
+    char host[INET6_ADDRSTRLEN];
+    char port[WORKER_ADDR_PORT_LEN];
+} WorkerAddr;
 
 #define INVALID_TASK_ID ((uint64_t)-1)
 
 typedef struct {
     uint64_t id;
     WorkerId workerId;
+    WorkerAddr workerAddr;
+
     enum {
         TASK_IDLE,
         TASK_INPROGRESS,
@@ -66,7 +68,7 @@ typedef struct {
     FuncType funcType;
     time_t startedAt;
 
-    MapOutput * mapOutputs;
+    WorkerAddr * mapOutputs;
     uint32_t numMapOutputs;
 
     const char * inputPath; // points to [argv] or arena allocated
@@ -76,14 +78,14 @@ typedef struct {
 
 void freeMapOutputs(Task * t);
 
-#define ARRAY_APPEND(data, len, cap, elem, size)                    \
-    if (len + 1 > cap)                                              \
-    {                                                               \
-        cap = cap == 0 ? 4 : cap * 2;                               \
-        data = realloc(data, cap * size);                           \
-        if (data == NULL) die("ARRAY_APPEND:");                     \
-    }                                                               \
-    data[len++] = elem;
+#define ARRAY_APPEND(data, len, cap, elem, size)                              \
+    if ((len) + 1 > (cap))                                                    \
+    {                                                                         \
+        (cap) = (cap) == 0 ? 4 : (cap) * 2;                                   \
+        (data) = realloc((data), (cap) * (size));                             \
+        if ((data) == NULL) die("ARRAY_APPEND:");                             \
+    }                                                                         \
+    (data)[(len)++] = (elem);
 
 _Noreturn void die(const char * fmt, ...); // from dwm :p
 

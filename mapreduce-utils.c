@@ -80,8 +80,6 @@ int numReduceTasks(void) {
 
 void freeMapOutputs(Task * t)
 {
-    for (uint64_t i = 0; i < t->numMapOutputs; i++)
-        free((char *)t->mapOutputs[i].path);
     free(t->mapOutputs);
     t->mapOutputs = NULL;
     t->numMapOutputs = 0;
@@ -101,34 +99,43 @@ struct rpc {
     int socket;
 };
 
+static void cleanup_rpc(void * arg)
+{
+    struct rpc * rpc = arg;
+    close(rpc->socket);
+    free(rpc);
+}
+
 static void * rpcServer(void * arg)
 {
     struct rpc * rpc = arg;
 
+    pthread_cleanup_push(cleanup_rpc, arg);
+
     uint8_t buf[4096];
     serveRpc(rpc->socket, rpc->procs, rpc->nprocs, buf, sizeof buf, rpc->arg);
 
-    close(rpc->socket);
-    free(rpc);
-    die("RpcServer: serveRpc should not return");
+    pthread_cleanup_pop(1);
 }
 
-void RpcServer(pthread_t * thread, const char * sockname,
-               Proc * procs[], uint32_t nprocs, void * arg)
+void RpcServer(pthread_t * thread, const char * port, Proc * procs[],
+               uint32_t nprocs, void * arg)
 {
-    int sock = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (sock == -1)
-        die("RpcServer socket:");
+    struct addrinfo hints, *servinfo;
+    int ret;
 
-    remove(sockname);
-    struct sockaddr_un addr = {};
-    addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, sockname, sizeof(addr.sun_path) - 1);
-    printf("RpcServer listening on unix address %s\n", addr.sun_path);
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_PASSIVE; // use my IP
 
-    int ret = bind(sock, (const struct sockaddr *) &addr, sizeof(addr));
-    if (ret == -1)
-        die("RpcServer bind:");
+    if ((ret = getaddrinfo(NULL, port, &hints, &servinfo)) != 0) {
+        die("RpcServer: getaddrinfo: %s", gai_strerror(ret));
+    }
+
+    int sock = bindTo(servinfo, 1);
+    if (sock == -1) die("RpcServer bindTo socket:");
+    freeaddrinfo(servinfo);
 
     struct rpc * rpc = malloc(sizeof(struct rpc));
     if (rpc == NULL)
@@ -144,20 +151,26 @@ void RpcServer(pthread_t * thread, const char * sockname,
         die("RpcServer pthread_create: %d", ret);
 }
 
-int RpcCall(const char * sockname, RpcInt procnum, RpcInt * argslen,
-            uint8_t * buf, RpcInt buflen)
+int RpcCall(const char * serverAddr, const char * serverPort, RpcInt procnum,
+            RpcInt * argslen, uint8_t * buf, RpcInt buflen)
 {
-    int sock = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (sock == -1)
-        die("RpcCall socket:");
+    int sock, ret;
+    struct addrinfo hints, *ai;
 
-    struct sockaddr_un addr = {};
-    addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, sockname, sizeof(addr.sun_path) - 1);
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
 
-    int ret = connect(sock, (const struct sockaddr *)&addr, sizeof(addr));
-    if (ret == -1)
-        return -4;
+    if ((ret = getaddrinfo(serverAddr, serverPort, &hints, &ai)) != 0) {
+        fprintf(stderr, "RpcCall: getaddrinfo(%s):%s\n", serverAddr, gai_strerror(ret));
+        return -1;
+    }
+
+    sock = connectTo(ai);
+    if (sock == -1) {
+        // fprintf(stderr, "RpcCall socket connectTo: %s\n", strerror(errno));
+        return -2;
+    }
 
     ret = callRpc(sock, procnum, argslen, buf, buflen);
     close(sock);

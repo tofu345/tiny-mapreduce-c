@@ -16,19 +16,26 @@ _Static_assert ((sizeof(time_t) <= sizeof(uint64_t)),
 _Static_assert ((sizeof(off_t) <= sizeof(uint64_t)),
                 "off_t must smaller than or equal to uint64_t");
 
-uint32_t packTask(uint8_t * buf, uint32_t len, Task * t);
-uint32_t unpackTask(uint8_t * buf, uint32_t len, Task * t, Arena * arena);
+// https://gcc.gnu.org/onlinedocs/cpp/Stringizing.html
+#define _STR(s) #s
+#define STR(s) _STR(s)
 
-uint32_t packResult(uint8_t * buf, uint32_t len, Result * r);
-uint32_t unpackResult(uint8_t * buf, uint32_t len, Result * r,
-                      Arena * arena);
+#define PACK(name, ...) \
+    uint32_t pack##name(uint8_t * buf, uint32_t len, __VA_ARGS__)
+#define UNPACK(name, ...) \
+    uint32_t unpack##name(uint8_t * buf, uint32_t len, __VA_ARGS__)
 
-uint32_t packResults(uint8_t * buf, uint32_t len, Results * r);
-uint32_t unpackResults(uint8_t * buf, uint32_t len, Results * r,
-                       Arena * arena);
+PACK(Task, Task * t);
+UNPACK(Task, Task * t, Arena * arena);
 
-uint32_t packWorkerId(uint8_t * buf, uint32_t len, WorkerId id);
-uint32_t unpackWorkerId(uint8_t * buf, uint32_t len, WorkerId * id);
+PACK(Result, Result * r);
+UNPACK(Result, Result * r, Arena * arena);
+
+PACK(Results, Results * r);
+UNPACK(Results, Results * r, Arena * arena);
+
+PACK(GetTaskArg, WorkerId id, const char * port);
+UNPACK(GetTaskArg, WorkerId * id, char * port);
 
 typedef struct {
     uint64_t taskId;
@@ -36,15 +43,17 @@ typedef struct {
     FuncType type;
 } CompleteTaskArg;
 
-uint32_t packCompleteTaskArg(uint8_t * buf, uint32_t len, Task * t);
-uint32_t unpackCompleteTaskArg(uint8_t * buf, uint32_t len,
-                               CompleteTaskArg * arg);
+PACK(CompleteTaskArg, Task * t);
+UNPACK(CompleteTaskArg, CompleteTaskArg * arg);
 
 typedef struct {
     Results results;
 } GetMapOutputReply;
 
-uint32_t packGetMapOutputArg(uint8_t * buf, uint32_t len, uint64_t part);
-uint32_t unpackGetMapOutputArg(uint8_t * buf, uint32_t len, uint64_t * part);
+PACK(GetMapOutputArg, uint64_t part);
+UNPACK(GetMapOutputArg, uint64_t * part);
+
+#undef PACK
+#undef UNPACK
 
 #endif // INCLUDE_MAPREDUCE_PACK_H

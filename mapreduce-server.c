@@ -34,20 +34,22 @@ struct Tasks {
 typedef struct {
     pthread_mutex_t mutex;
     struct Tasks mapTasks, reduceTasks;
-    pthread_t requeuer;
+
+    int nReduce;
+    WorkerId nworkers;
 } Server;
 
 void serverInit(Server * s, const char ** inputs, int numInputs);
-void addTask(struct Tasks * tasks, Task task);
-bool done(Server * s);
-void * startRequeueLoop(void * arg);
-void * rpcServer(void * arg);
 void serverFree(Server * s);
+void addTask(struct Tasks * tasks, Task task);
+void * startRequeueLoop(void * arg);
 
-RpcInt getTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * server);
-RpcInt completeTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * server);
+RpcInt registerWorker(uint8_t * buf, RpcInt buflen, RpcInt argslen, RpcRequest *);
+RpcInt getTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, RpcRequest *);
+RpcInt completeTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, RpcRequest *);
 
 Proc * procs[] = {
+    registerWorker,
     getTask,
     completeTask,
 };
@@ -59,25 +61,20 @@ int main(int argc, char ** argv)
     pthread_t rpc, requeuer;
     Server s;
 
-    if (argc < 2)
-        die("usage: mapreduce-server <inputfile> ...");
+    if (argc < 3)
+        die("usage: mapreduce-server <port> <inputfile> ...");
 
-    serverInit(&s, (const char **)&argv[1], argc - 1);
+    serverInit(&s, (const char **)&argv[2], argc - 2);
 
     ret = pthread_create(&requeuer, NULL, &startRequeueLoop, &s);
     if (ret != 0)
         die("pthread_create requeuer: %d", ret);
 
-    RpcServer(&rpc, SERVER_SOCK_NAME, procs, nprocs, &s);
+    RpcServer(&rpc, argv[1], procs, nprocs, &s);
 
-    // TODO: check when reduce tasks are completed?
-    while (!done(&s)) {
-        sleep(CHECK_INTERVAL);
-    }
-
+    pthread_join(rpc, NULL);
     printf("server: all tasks completed, exiting\n");
 
-    pthread_cancel(rpc);
     pthread_cancel(requeuer);
     serverFree(&s);
     return 0;
@@ -179,12 +176,14 @@ static void buildMapTasks(struct Tasks * mapTasks, const char ** inputs,
 void serverInit(Server * s, const char ** inputs, int numInputs)
 {
     *s = (Server){};
+
+    s->nworkers = 0;
     pthread_mutex_init(&s->mutex, NULL);
 
     buildMapTasks(&s->mapTasks, inputs, numInputs, numMapTasks());
 
-    int n = numReduceTasks();
-    for (int i = 0; i < n; i++)
+    s->nReduce = numReduceTasks();
+    for (int i = 0; i < s->nReduce; i++)
     {
         addTask(&s->reduceTasks, (Task){
             .id = i,
@@ -206,21 +205,16 @@ static bool allDone(struct Tasks * tasks) {
     return true;
 }
 
-bool done(Server * s)
-{
-    pthread_mutex_lock(&s->mutex);
-    bool res = allDone(&s->mapTasks) && allDone(&s->reduceTasks);
-    pthread_mutex_unlock(&s->mutex);
-    return res;
-}
-
-static Task * assignFrom(struct Tasks * tasks, WorkerId workerId)
+static Task * assignFrom(struct Tasks * tasks, WorkerId workerId,
+                         const char * host, const char * port)
 {
     for (uint32_t i = 0; i < tasks->len; i++) {
         Task * t = &tasks->data[i];
         if (t->status == TASK_IDLE) {
             t->status = TASK_INPROGRESS;
             t->workerId = workerId;
+            strncpy(t->workerAddr.host, host, sizeof t->workerAddr.host);
+            strncpy(t->workerAddr.port, port, sizeof t->workerAddr.port);
             t->startedAt = time(NULL);
             return t;
         }
@@ -239,27 +233,27 @@ void makeMapOutputs(Server * s, Task * task)
         Task * t = &s->mapTasks.data[i];
         if (t->workerId != 0 && !SetContains(&set, t->workerId)) {
             SetInsert(&set, t->workerId);
-
-            MapOutput m = { .path = getWorkerSockName(t->workerId) };
-            ARRAY_APPEND(task->mapOutputs, task->numMapOutputs, capacity, m, sizeof(MapOutput));
+            ARRAY_APPEND(task->mapOutputs, task->numMapOutputs, capacity,
+                         t->workerAddr, sizeof(WorkerAddr));
         }
     }
 
     SetFree(&set);
 }
 
-Task * assign(Server * s, WorkerId workerId)
+Task * assign(Server * s, WorkerId workerId, const char * addr,
+              const char * port)
 {
     pthread_mutex_lock(&s->mutex);
 
-    Task * task = assignFrom(&s->mapTasks, workerId);
+    Task * task = assignFrom(&s->mapTasks, workerId, addr, port);
     if (task != NULL) {
         printf("server: assigned map task %ld to worker(%ld)\n", task->id, workerId);
         goto exit;
     }
 
     if (allDone(&s->mapTasks)) {
-        task = assignFrom(&s->reduceTasks, workerId);
+        task = assignFrom(&s->reduceTasks, workerId, addr, port);
         if (task != NULL) {
             freeMapOutputs(task); // if any
             makeMapOutputs(s, task);
@@ -290,20 +284,49 @@ void complete(Server * s, CompleteTaskArg * t)
         stored->status = TASK_DONE;
         printf("server: worker(%ld) completed %s task %ld\n",
                 t->workerId, t->type == FUNC_MAP ? "map" : "reduce", t->taskId);
+
+        if (t->type == FUNC_REDUCE && allDone(&s->reduceTasks)) {
+            pthread_mutex_unlock(&s->mutex);
+            pthread_exit(NULL);
+        }
     }
 
 exit:
     pthread_mutex_unlock(&s->mutex);
 }
 
-RpcInt getTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * server)
+RpcInt registerWorker(uint8_t * buf, RpcInt buflen, RpcInt argslen, RpcRequest * r)
 {
-    WorkerId id = 0;
-    if (unpackWorkerId(buf, argslen, &id) == 0 || id == 0)
+    Server * s = r->arg;
+
+    char port[WORKER_ADDR_PORT_LEN] = {};
+    if (!unpack(buf, argslen, STR(WORKER_ADDR_PORT_LEN)"s", port))
         return 0;
 
-    Server * s = server;
-    Task * t = assign(s, id);
+    WorkerId id;
+    pthread_mutex_lock(&s->mutex);
+    id = ++s->nworkers;
+    pthread_mutex_unlock(&s->mutex);
+
+    printf("server: registered worker(%ld)\n", id);
+
+    return pack(buf, buflen, "ql", id, s->nReduce);
+}
+
+RpcInt getTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, RpcRequest * r)
+{
+    Server * s = r->arg;
+
+    WorkerId id = 0;
+    char port[WORKER_ADDR_PORT_LEN] = {};
+    if (unpackGetTaskArg(buf, argslen, &id, port) == 0 || id == 0)
+        return 0;
+
+    errno = 0;
+    uint32_t portnum = strtol(port, NULL, 10);
+    if (errno == ERANGE || portnum > 65535) return 0;
+
+    Task * t = assign(s, id, r->host, port);
     Task reply;
     if (t != NULL)
         reply = *t;
@@ -313,15 +336,15 @@ RpcInt getTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * server)
     return packTask(buf, buflen, &reply);
 }
 
-RpcInt completeTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * server)
+RpcInt completeTask(uint8_t * buf, RpcInt buflen, RpcInt argslen, RpcRequest * r)
 {
     (void)buflen;
+    Server * s = r->arg;
 
     CompleteTaskArg arg;
     if (!unpackCompleteTaskArg(buf, argslen, &arg))
         return 0;
 
-    Server * s = server;
     complete(s, &arg);
     return 0;
 }

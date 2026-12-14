@@ -103,35 +103,35 @@ void serveRpc(int sock, Proc * procs[], RpcInt nprocs, uint8_t * buf,
         exit(1);
     }
 
-    int r;
-    // char conn_str[INET6_ADDRSTRLEN] = {};
+    int ret;
+    char conn_str[INET6_ADDRSTRLEN] = {};
+    struct sockaddr_storage conn_addr; // connector's address info
     while (1)
     {
-        struct sockaddr_storage conn_addr; // connector's address info
         socklen_t size = sizeof conn_addr;
-
         int conn = accept(sock, (struct sockaddr *)&conn_addr, &size);
         if (conn == -1) {
             perror("serveRpc: accept");
             continue;
         }
 
-        // inet_ntop(conn_addr.ss_family,
-        //           getInAddr((struct sockaddr *)&conn_addr),
-        //           conn_str, sizeof conn_str);
-        // printf("serveRpc: (fd %d) got connection from %s\n", conn, conn_str);
+        inet_ntop(conn_addr.ss_family,
+                  getInAddr((struct sockaddr *)&conn_addr),
+                  conn_str, sizeof conn_str);
+        // printf("serveRpc: got connection from %s\n", conn_str);
 
         errno = 0;
         RpcInt procnum, argslen;
-        if ((r = recvRpc(conn, &procnum, &argslen, nprocs, buf, buflen)) < 0) {
+        if ((ret = recvRpc(conn, &procnum, &argslen, nprocs, buf, buflen)) < 0) {
             fprintf(stderr, "serveRpc: (fd %d) recvRpc error: %d (errno: %s)\n",
-                    conn, r, strerror(errno));
+                    conn, ret, strerror(errno));
             goto close;
         }
 
-        // printf("serveRpc: (fd %d) calling procedure %d\n", conn, procnum);
+        // printf("serveRpc: calling procedure %d\n", procnum);
 
-        RpcInt resplen = procs[procnum](buf, buflen, argslen, arg);
+        RpcRequest r = { .host = conn_str, .arg = arg };
+        RpcInt resplen = procs[procnum](buf, buflen, argslen, &r);
         if (sendRpc(conn, buf, resplen) == -1) {
             fprintf(stderr, "serveRpc: (fd %d) error sending response: %s\n",
                     conn, strerror(errno));

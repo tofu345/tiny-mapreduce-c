@@ -14,14 +14,12 @@ int bindTo(struct addrinfo * ai, int reuseaddr);
  * of [argslen], storing its response back in [buf] and returning the length of
  * data to be sent.
  *
- * [arg] contains any arbitrary argument passed into serveRpc().
- *
- * NOTE: the length of the buffer is [buflen], which should not be exceeded.
+ * NOTE: the length of the [buf] is [buflen], which must not be exceeded.
  */
-typedef RpcInt Proc(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * arg);
+typedef RpcInt Proc(uint8_t * buf, RpcInt buflen, RpcInt argslen, RpcRequest * r);
 
 /*
- * Serve an RPC server on [ai] with [procs].
+ * Serve an RPC server on [sock] with [procs].
  *
  * [buf] will be used for passing arguments and storing responses
  *

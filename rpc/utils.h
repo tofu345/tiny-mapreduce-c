@@ -13,7 +13,7 @@ int sendall(int s, uint8_t * buf, size_t * len);
 int recvall(int s, uint8_t * buf, size_t * len);
 
 // Examples `Proc`s
-RpcInt echo(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * arg);
-RpcInt reverse(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * arg);
+RpcInt echo(uint8_t * buf, RpcInt buflen, RpcInt argslen, RpcRequest * r);
+RpcInt reverse(uint8_t * buf, RpcInt buflen, RpcInt argslen, RpcRequest * r);
 
 #endif // INCLUDE_RPC_UTILS_H

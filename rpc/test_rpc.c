@@ -1,7 +1,7 @@
 /*
  * Sends RPC packets on the main thread, recieving them in a sub thread.
  * The main thread exposes a single method to reverse an incoming string, the
- * sub thread, checks if the response is as expected.
+ * sub thread checks if the response is as expected.
  */
 
 #include <errno.h>

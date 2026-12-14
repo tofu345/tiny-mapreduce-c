@@ -2,10 +2,6 @@
 
 #include <sys/param.h>
 
-// https://gcc.gnu.org/onlinedocs/cpp/Stringizing.html
-#define _STR(s) #s
-#define STR(s) _STR(s)
-
 uint32_t packResult(uint8_t * buf, uint32_t len, Result * r)
 {
     return pack(buf, len, "ss", r->key, r->val);
@@ -43,8 +39,7 @@ uint32_t packResults(uint8_t * buf, uint32_t len, Results * r)
     return initlen - len;
 }
 
-uint32_t unpackResults(uint8_t * buf, uint32_t len, Results * r,
-                       Arena * arena)
+uint32_t unpackResults(uint8_t * buf, uint32_t len, Results * r, Arena * arena)
 {
     uint32_t initlen = len;
 
@@ -58,6 +53,18 @@ uint32_t unpackResults(uint8_t * buf, uint32_t len, Results * r,
     return initlen - len;
 }
 
+uint32_t packWorkerAddr(uint8_t * buf, uint32_t len, WorkerAddr * w)
+{
+    return pack(buf, len, "ss", w->host, w->port);
+}
+
+uint32_t unpackWorkerAddr(uint8_t * buf, uint32_t len, WorkerAddr * w)
+{
+    return unpack(buf, len,
+                  STR(INET6_ADDRSTRLEN)"s" STR(WORKER_ADDR_PORT_LEN)"s",
+                  &w->host, &w->port);
+}
+
 uint32_t packTask(uint8_t * buf, uint32_t len, Task * t)
 {
     uint32_t initlen = len;
@@ -66,12 +73,12 @@ uint32_t packTask(uint8_t * buf, uint32_t len, Task * t)
     if (t->id == INVALID_TASK_ID)
         goto exit; // an invalid task
 
+    CHAIN(packWorkerAddr, buf, len, &t->workerAddr);
     CHAIN(pack, buf, len, "qbbql", t->workerId, t->status, t->funcType,
           t->startedAt, t->numMapOutputs);
 
     for (uint64_t i = 0; i < t->numMapOutputs; i++) {
-        MapOutput * m = &t->mapOutputs[i];
-        CHAIN(pack, buf, len, "sq", m->path, m->size);
+        CHAIN(packWorkerAddr, buf, len, &t->mapOutputs[i]);
     }
 
     if (t->funcType == FUNC_MAP && t->inputPath != NULL) {
@@ -92,21 +99,16 @@ uint32_t unpackTask(uint8_t * buf, uint32_t len, Task * t, Arena * arena)
     if (t->id == INVALID_TASK_ID)
         goto exit; // an invalid task
 
+    CHAIN(unpackWorkerAddr, buf, len, &t->workerAddr);
     CHAIN(unpack, buf, len, "qbbql", &t->workerId, &t->status,
           &t->funcType, &t->startedAt, &t->numMapOutputs);
 
     if (t->numMapOutputs > 0)
         t->mapOutputs =
-            arena_alloc(arena, t->numMapOutputs * sizeof(MapOutput));
+            arena_alloc(arena, t->numMapOutputs * sizeof(WorkerAddr));
 
     for (uint64_t i = 0; i < t->numMapOutputs; i++) {
-        uint16_t pathlen = 0;
-        if (!unpack(buf, len, "h", &pathlen) || pathlen == 0)
-            return 0;
-
-        MapOutput * m = &t->mapOutputs[i];
-        m->path = arena_alloc(arena, MIN(MAXSTRLEN, pathlen + 1));
-        CHAIN(unpack, buf, len, STR(MAXSTRLEN) "sq", m->path, &m->size);
+        CHAIN(unpackWorkerAddr, buf, len, &t->mapOutputs[i]);
     }
 
     if (t->funcType == FUNC_MAP) {
@@ -123,14 +125,14 @@ exit:
     return initlen - len;
 }
 
-uint32_t packWorkerId(uint8_t * buf, uint32_t len, WorkerId id)
+uint32_t packGetTaskArg(uint8_t * buf, uint32_t len, WorkerId id, const char * port)
 {
-    return pack(buf, len, "q", id);
+    return pack(buf, len, "qs", id, port);
 }
 
-uint32_t unpackWorkerId(uint8_t * buf, uint32_t len, WorkerId * id)
+uint32_t unpackGetTaskArg(uint8_t * buf, uint32_t len, WorkerId * id, char * port)
 {
-    return unpack(buf, len, "q", id);
+    return unpack(buf, len, "qs", id, port);
 }
 
 uint32_t packCompleteTaskArg(uint8_t * buf, uint32_t len, Task * t)
@@ -138,8 +140,7 @@ uint32_t packCompleteTaskArg(uint8_t * buf, uint32_t len, Task * t)
     return pack(buf, len, "qqb", t->id, t->workerId, t->funcType);
 }
 
-uint32_t unpackCompleteTaskArg(uint8_t * buf, uint32_t len,
-                               CompleteTaskArg * arg)
+uint32_t unpackCompleteTaskArg(uint8_t * buf, uint32_t len, CompleteTaskArg * arg)
 {
     return unpack(buf, len, "qqb", &arg->taskId, &arg->workerId, &arg->type);
 }

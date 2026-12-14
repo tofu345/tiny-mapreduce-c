@@ -39,15 +39,15 @@ int recvall(int s, uint8_t * buf, size_t * len)
     return n <= 0 ? -1 : 0; // return -1 on failure, 0 on success
 }
 
-RpcInt echo(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * arg)
+RpcInt echo(uint8_t * buf, RpcInt buflen, RpcInt argslen, RpcRequest * r)
 {
-    (void)buf; (void)buflen; (void)arg;
+    (void)buf; (void)buflen; (void)r;
     return argslen;
 }
 
-RpcInt reverse(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * arg)
+RpcInt reverse(uint8_t * buf, RpcInt buflen, RpcInt argslen, RpcRequest * r)
 {
-    (void)argslen; (void)arg;
+    (void)r;
 
     uint16_t strLen = 0;
     unpack(buf, argslen, "h", &strLen);

@@ -14,11 +14,11 @@
 #include "data_structures/set.h"
 #include "data_structures/heap.h"
 
-#define POLL_INTERVAL 100 // milliseconds
-#define MAX_DAIL_MISSES 100
+#define POLL_INTERVAL 200 // milliseconds
+#define MAX_DAIL_MISSES 10
 
 // lists of files with mapOutputs
-// NOTE: mapOutputs are split into MAPREDUCE_R partitions
+// NOTE: mapOutputs are split into [Worker->nReduce] partitions
 typedef struct {
     char ** files;
     uint32_t len, cap;
@@ -27,6 +27,7 @@ typedef struct {
 typedef struct {
     pthread_mutex_t mutex;
     WorkerId id;
+    const char * port;
 
     int (*map)(char * data, uint64_t len, Results * results);
     int (*reduce)(const char * key, Result * values, uint32_t valuesLen,
@@ -34,6 +35,9 @@ typedef struct {
 
     uint32_t nReduce;
     PartFile * partFiles;
+
+    const char * serverAddress;
+    const char * serverPort;
 } Worker;
 
 // A view into a section of a file, created with `mmap(2)`
@@ -58,7 +62,8 @@ typedef struct {
     void * data;
 } ResultSource;
 
-void workerInit(Worker * w);
+void workerInit(Worker * w, MapFunc * map, ReduceFunc * reduce, char * port,
+                const char * serverAddress, const char * serverPort);
 void workerFree(Worker * w);
 void Run(Worker * w);
 void runMap(Worker * w, Task * t);
@@ -73,12 +78,14 @@ void kwayMerge(ResultSource * sources, uint32_t len, void * sourceArg,
                priorityFn * fn, void (*emit)(Result *, void *),
                void * emitArg);
 
-RpcInt GetMapOutputs(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * worker);
+RpcInt GetMapOutputs(uint8_t * buf, RpcInt buflen, RpcInt argslen, RpcRequest * r);
 
 Proc * procs[] = {
     GetMapOutputs,
 };
 const uint32_t nprocs = LENGTH(procs);
+
+const struct timespec poll_interval = { .tv_nsec = POLL_INTERVAL * 1'000'000 /* to ms */ };
 
 int main(int argc, char * argv[])
 {
@@ -89,7 +96,8 @@ int main(int argc, char * argv[])
     void * pluginHandle;
     pthread_t rpc;
 
-    if (argc != 2) die("usage: mapreduce-worker funcplugin.so");
+    if (argc != 5)
+        die("usage: mapreduce-worker <funcplugin.so> <worker port> <server address> <server port>");
 
     pluginHandle = dlopen(argv[1], RTLD_LAZY);
     if (pluginHandle == NULL) die("error loading funcplugin: %s", dlerror());
@@ -100,14 +108,9 @@ int main(int argc, char * argv[])
     *(void **)(&reduce) = dlsym(pluginHandle, "reduce");
     if ((err = dlerror()) != NULL) die(err);
 
-    workerInit(&w);
-    w.map = map;
-    w.reduce = reduce;
+    workerInit(&w, map, reduce, argv[2], argv[3], argv[4]);
 
-    char * sockname = getWorkerSockName(w.id);
-    RpcServer(&rpc, sockname, procs, nprocs, &w);
-    free(sockname);
-
+    RpcServer(&rpc, w.port, procs, nprocs, &w);
     Run(&w);
 
     pthread_cancel(rpc);
@@ -125,31 +128,23 @@ void Run(Worker * w)
     Task reply;
 
     uint32_t misses = 0;
-    bool connected = false;
-    struct timespec interval = { .tv_nsec = POLL_INTERVAL * 1'000'000 /* to ms */ };
     int err;
 
     while (1) {
-        if ((len = packWorkerId(buf, sizeof buf, w->id)) == 0)
+        if ((len = packGetTaskArg(buf, sizeof buf, w->id, w->port)) == 0)
             die("Run: could not packWorkerId");
 
-        if ((err = RpcCall(SERVER_SOCK_NAME, 0, &len, buf, sizeof buf)) != 0
+        if ((err = RpcCall(w->serverAddress, w->serverPort, 1, &len, buf, sizeof buf)) != 0
                 || len == 0)
         {
-            if (!connected) {
-                nanosleep(&interval, NULL);
-                continue;
-            }
             misses++;
             if (misses > MAX_DAIL_MISSES) {
-                fprintf(stderr, "worker(%ld): exiting, server unreachable (RpcCall err: %d, errno: %s)\n",
-                        w->id, err, strerror(errno));
-                exit(1);
+                die("worker(%ld): exiting, server unreachable (RpcCall err: %d, errno: %s)",
+                    w->id, err, strerror(errno));
             }
-            nanosleep(&interval, NULL);
+            nanosleep(&poll_interval, NULL);
             continue;
         }
-        connected = true;
         misses = 0;
 
         if (!unpackTask(buf, len, &reply, &arena))
@@ -258,7 +253,7 @@ void complete(Worker * w, Task * t)
     RpcInt argslen = packCompleteTaskArg(buf, sizeof buf, t);
     if (argslen == 0) die("complete: could not packCompleteTaskArg");
 
-    int err = RpcCall(SERVER_SOCK_NAME, 1, &argslen, buf, sizeof buf);
+    int err = RpcCall(w->serverAddress, w->serverPort, 2, &argslen, buf, sizeof buf);
     if (err != 0) {
         printf("worker(%ld): could not report completion of task %ld: %d\n", w->id, t->id, err);
     }
@@ -266,7 +261,8 @@ void complete(Worker * w, Task * t)
 
 void runMap(Worker * w, Task * t)
 {
-    printf("worker(%ld): running map task %ld (%s)\n", w->id, t->id, t->inputPath);
+    printf("worker(%ld): running map task %ld (%s [%ld-%ld])\n",
+           w->id, t->id, t->inputPath, t->inputOffset, t->inputOffset + t->inputLength);
 
     Results mapResult = {0};
     Split split = newSplit(t->inputPath, t->inputOffset, t->inputLength);
@@ -362,22 +358,23 @@ void runReduce(Worker * w, Task * t, Arena * arena)
 
     for (uint32_t i = 0; i < t->numMapOutputs; i++)
     {
-        MapOutput * m = &t->mapOutputs[i];
+        WorkerAddr * addr = &t->mapOutputs[i];
 
         if ((argslen = packGetMapOutputArg(buf, sizeof buf, t->id)) == 0)
             die("runReduce: could not packGetMapOutputArg");
 
-        if ((err = RpcCall(m->path, 0, &argslen, buf, sizeof buf)) != 0) {
+        if ((err = RpcCall(addr->host, addr->port, 0, &argslen, buf, sizeof buf)) != 0) {
             fprintf(stderr,
-                    "worker(%ld): cannot fetch partition %d from %s (RpcCall error %d)\n",
-                    w->id, i, m->path, err);
+                    "worker(%ld): cannot fetch partition %d from %s:%s (RpcCall error %d)\n",
+                    w->id, i, addr->host, addr->port, err);
             continue;
         }
 
         if (argslen == 0) {
             fprintf(stderr,
-                    "worker(%ld): cannot fetch partition %d from %s: partition did not contain any data\n",
-                    w->id, i, m->path);
+                    "worker(%ld): cannot fetch partition %d from %s:%s "
+                    "partition did not contain any data\n",
+                    w->id, i, addr->host, addr->port);
             continue;
         }
 
@@ -453,9 +450,10 @@ static bool resultFromSplit(void * split, void * arg, Result * dest)
     return n != 0;
 }
 
-RpcInt GetMapOutputs(uint8_t * buf, RpcInt buflen, RpcInt argslen, void * worker)
+RpcInt GetMapOutputs(uint8_t * buf, RpcInt buflen, RpcInt argslen, RpcRequest * r)
 {
-    Worker * w = worker;
+    Worker * w = r->arg;
+
     uint64_t p = 0;
     if (!unpackGetMapOutputArg(buf, argslen, &p))
         return 0;
@@ -534,15 +532,48 @@ void kwayMerge(ResultSource * sources, uint32_t len, void * sourceArg,
     freeHeap(&h);
 }
 
-void workerInit(Worker * w)
+void workerInit(Worker * w, MapFunc * map, ReduceFunc * reduce, char * port,
+                const char * serverAddress, const char * serverPort)
 {
     *w = (Worker){0};
+
     pthread_mutex_init(&w->mutex, NULL);
+    w->map = map;
+    w->reduce = reduce;
+    w->port = port;
+    w->serverAddress = serverAddress;
+    w->serverPort = serverPort;
 
-    w->id = getpid(); // TODO: leave as 0 and have server assign WorkerID when
-                      // getting task
+    // register worker with server, obtain workerId and nReduce
+    uint8_t buf[1024];
+    RpcInt len;
+    uint32_t misses = 0;
+    int err;
 
-    w->nReduce = numReduceTasks();
+    if ((len = pack(buf, sizeof buf, "s", port)) == 0)
+        die("workerInit: could not pack registerWorker arguments");
+
+    while (true)
+    {
+        if ((err = RpcCall(serverAddress, serverPort, 0, &len, buf, sizeof buf)) != 0
+                || len == 0)
+        {
+            misses++;
+            if (misses > MAX_DAIL_MISSES) {
+                die("worker(unregistered): exiting, server unreachable (RpcCall err: %d, errno: %s)",
+                    err, strerror(errno));
+            }
+            nanosleep(&poll_interval, NULL);
+            continue;
+        }
+        break;
+    }
+
+    if (!unpack(buf, len, "ql", &w->id, &w->nReduce))
+        die("workerInit: could not unpack registerWorker response");
+
+    if (w->id == 0)      die("workerInit: invalid worker id, got %ld", w->id);
+    if (w->nReduce == 0) die("workerInit: invalid reduce task number, got %ld", w->nReduce);
 
     w->partFiles = calloc(w->nReduce, sizeof(PartFile));
     if (w->partFiles == NULL) die("workerInit malloc partFiles");
